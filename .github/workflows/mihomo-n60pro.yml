@@ -1,7 +1,7 @@
 name: mihomo for N60 Pro (arm64 / no gVisor)
 
 # 只服务这一台机器：Netcore N60 Pro / MT7986A / 4x Cortex-A53 / aarch64_cortex-a53
-# 默认编 v1.19.35 稳定版（与路由器当前内核同源），也可在输入框换成任意 tag / 分支
+# 默认自动取 mihomo 最新稳定 tag（v1.19.x）编译；也可手动填任意 tag / 分支（如 v1.19.35 / Alpha）
 # 与官方发布包的唯一差别：编译时不加 -tags with_gvisor，把 gVisor netstack 整块去掉
 # 运行时 tun.stack 必须保持 mips 或 system；改成 gvisor / mixed 会报
 #   "gVisor is not included in this build, rebuild with -tags with_gvisor"
@@ -10,9 +10,9 @@ on:
   workflow_dispatch:
     inputs:
       mihomo_ref:
-        description: 'mihomo 源码 tag 或分支（默认稳定版 v1.19.35）'
+        description: 'latest = 自动取最新稳定 tag；也可填具体 tag（v1.19.35）或分支（Alpha）'
         required: true
-        default: v1.19.35
+        default: latest
         type: string
       run_upx:
         description: '额外产出一份 UPX 压缩版（体积更小，启动慢 2-4 秒）'
@@ -39,7 +39,7 @@ concurrency:
 env:
   TZ: Asia/Shanghai
   MIHOMO_REPO: MetaCubeX/mihomo
-  MIHOMO_REF: ${{ github.event.inputs.mihomo_ref || 'v1.19.35' }}
+  MIHOMO_REF_INPUT: ${{ github.event.inputs.mihomo_ref || 'latest' }}
   RUN_UPX: ${{ github.event.inputs.run_upx || 'false' }}
   UPLOAD_RELEASE: ${{ github.event.inputs.upload_release || 'true' }}
 
@@ -49,11 +49,30 @@ jobs:
     timeout-minutes: 60
 
     steps:
+    - name: Resolve mihomo ref
+      id: resolve
+      run: |
+        set -euo pipefail
+        REF="$MIHOMO_REF_INPUT"
+        if [ "$REF" = "latest" ] || [ "$REF" = "stable" ]; then
+          REF=$(git ls-remote --tags --refs "https://github.com/${MIHOMO_REPO}.git" 'v*' \
+                | sed 's#.*refs/tags/##' \
+                | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' \
+                | sort -V | tail -n 1)
+          echo "::notice::自动解析到最新稳定 tag: $REF"
+        fi
+        echo "ref=$REF" >> $GITHUB_OUTPUT
+        echo "### 源码解析" >> $GITHUB_STEP_SUMMARY
+        echo "" >> $GITHUB_STEP_SUMMARY
+        echo "| 输入 | 实际使用 |" >> $GITHUB_STEP_SUMMARY
+        echo "| --- | --- |" >> $GITHUB_STEP_SUMMARY
+        echo "| \`$MIHOMO_REF_INPUT\` | \`$REF\` |" >> $GITHUB_STEP_SUMMARY
+
     - name: Checkout mihomo
       uses: actions/checkout@main
       with:
         repository: ${{ env.MIHOMO_REPO }}
-        ref: ${{ env.MIHOMO_REF }}
+        ref: ${{ steps.resolve.outputs.ref }}
         path: mihomo
         fetch-depth: 1
 
@@ -64,20 +83,23 @@ jobs:
         cache-dependency-path: mihomo/go.sum
 
     - name: Prepare build metadata
+      env:
+        REF: ${{ steps.resolve.outputs.ref }}
       run: |
         set -euo pipefail
         cd mihomo
         SHA=$(git rev-parse --short=7 HEAD)
-        case "$MIHOMO_REF" in
-          v[0-9]*) VERSION="${MIHOMO_REF}-nogvisor" ;;
-          *)       VERSION="${MIHOMO_REF}-nogvisor-${SHA}" ;;
+        case "$REF" in
+          v[0-9]*) VERSION="${REF}-nogvisor" ;;
+          *)       VERSION="${REF}-nogvisor-${SHA}" ;;
         esac
         echo "MIHOMO_SHA=$SHA" >> $GITHUB_ENV
         echo "VERSION=$VERSION" >> $GITHUB_ENV
         echo "FILE_DATE=$(date +%Y%m%d)" >> $GITHUB_ENV
         echo "BUILD_TIME=$(date -u '+%Y-%m-%dT%H:%M:%SZ')" >> $GITHUB_ENV
+        echo "REF_FINAL=$REF" >> $GITHUB_ENV
         echo "compiler : $(go version)"
-        echo "source   : ${MIHOMO_REF} @ ${SHA}"
+        echo "source   : ${REF} @ ${SHA}"
         echo "version  : ${VERSION}"
 
     - name: Build mihomo without gVisor
@@ -104,7 +126,7 @@ jobs:
         echo "--- 特性检查 ---"
         G=$(strings "$BIN" | grep -c 'gvisor.dev/gvisor' || true)
         M=$(strings "$BIN" | grep -c 'metacubex/mipstack' || true)
-        X=$(strings "$BIN" | grep -c 'xhttp' || true)
+        X=$(strings "$BIN" | grep -ci 'xhttp' || true)
         echo "gvisor.dev/gvisor : ${G:-0}  (必须为 0)"
         echo "metacubex/mipstack: ${M:-0}  (mips 栈，必须 > 0)"
         echo "xhttp             : ${X:-0}  (H3/xhttp 节点依赖，必须 > 0)"
@@ -123,7 +145,7 @@ jobs:
           echo ""
           echo "| 项目 | 值 |"
           echo "| --- | --- |"
-          echo "| 源码 | ${MIHOMO_REF} @ ${MIHOMO_SHA} |"
+          echo "| 源码 | ${REF_FINAL} @ ${MIHOMO_SHA} |"
           echo "| 版本号 | ${VERSION} |"
           echo "| 目标 | linux / arm64 |"
           echo "| 文件大小 | ${MIB} MiB (${SIZE} bytes) |"
@@ -200,14 +222,14 @@ jobs:
         body: |
           ## mihomo 内核（N60 Pro 专用，不含 gVisor）
 
-          - 源码：`${{ env.MIHOMO_REPO }}` @ `${{ env.MIHOMO_REF }}` (`${{ env.MIHOMO_SHA }}`)
+          - 源码：`${{ env.MIHOMO_REPO }}` @ `${{ env.REF_FINAL }}` (`${{ env.MIHOMO_SHA }}`)
           - 版本号：`${{ env.VERSION }}`
           - 编译时间：${{ env.BUILD_TIME }}
           - 目标：`linux / arm64`（MT7986A，4x Cortex-A53，OpenWrt 25.12 aarch64_cortex-a53）
           - 构建标签：**不含 `with_gvisor`**，其余参数与官方一致（`-trimpath -w -s -buildid=`）
 
           ### 与官方包的区别
-          官方 `mihomo-meta-1.19.35` / `mihomo-alpha-*` 均用 `-tags with_gvisor` 编译，gVisor 用户态协议栈整块塞在二进制里。
+          官方 `mihomo-meta-*` / `mihomo-alpha-*` 均用 `-tags with_gvisor` 编译，gVisor 用户态协议栈整块塞在二进制里。
           本机 `tun.stack` 用的是 `mips`（mihomo 自研栈，走 `metacubex/mipstack`），本来就完全不经过 gVisor，
           所以这部分代码属于纯死重。去掉后：
 
@@ -232,7 +254,7 @@ jobs:
 
           脚本会先把旧内核备份到 `/root/mihomo.bak.<时间戳>`，再停 Nikki、替换、启动、校验进程；启动失败会自动回滚。
 
-          安装后确认版本：`curl -s -H "Authorization: Bearer ***" http://127.0.0.1:9090/version`
+          安装后可在 Nikki 面板或 `http://192.168.6.1:9090/version` 确认版本号是否为 `${{ env.VERSION }}`。
 
           ### 回滚
           ```sh
