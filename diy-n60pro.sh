@@ -30,6 +30,46 @@ grep -q '^CONFIG_PACKAGE_kmod-nft-fib=y$' .config || {
 grep -q '^CONFIG_PACKAGE_tc-bpf=y$' .config || {
 	echo "ERROR: tc-bpf was dropped by Kconfig"; exit 1; }
 
+for cfg in \
+	CONFIG_PACKAGE_kmod-fs-ext4=y \
+	CONFIG_PACKAGE_block-mount=y \
+	CONFIG_PACKAGE_kmod-usb-storage=y \
+	CONFIG_PACKAGE_kmod-usb-storage-uas=y \
+	CONFIG_PACKAGE_kmod-usb3=y \
+	CONFIG_PACKAGE_wsdd2=y \
+	CONFIG_PACKAGE_luci-app-diskman=m \
+	CONFIG_PACKAGE_luci-i18n-diskman-zh-cn=m \
+	CONFIG_PACKAGE_luci-compat=m \
+	CONFIG_PACKAGE_blkid=m \
+	CONFIG_PACKAGE_e2fsprogs=m \
+	CONFIG_PACKAGE_parted=m \
+	CONFIG_PACKAGE_smartmontools=m \
+	CONFIG_PACKAGE_dosfstools=m \
+	CONFIG_PACKAGE_lsblk=m \
+	CONFIG_PACKAGE_kmod-fs-msdos=m \
+	CONFIG_PACKAGE_kmod-fs-vfat=m \
+	CONFIG_PACKAGE_kmod-fs-btrfs=m \
+	CONFIG_PACKAGE_btrfs-progs=m \
+	CONFIG_PACKAGE_kmod-fs-ntfs3=m \
+	CONFIG_PACKAGE_kmod-fs-exfat=m \
+	CONFIG_PACKAGE_exfat-mkfs=m \
+	CONFIG_PACKAGE_exfat-fsck=m \
+	CONFIG_PACKAGE_kmod-nls-cp932=m \
+	CONFIG_PACKAGE_kmod-nls-cp936=m \
+	CONFIG_PACKAGE_kmod-nls-cp950=m \
+	CONFIG_PACKAGE_luci-app-diskman_INCLUDE_btrfs_progs=y \
+	CONFIG_PACKAGE_luci-app-diskman_INCLUDE_lsblk=y \
+	CONFIG_PACKAGE_ksmbd-avahi-service=m \
+	CONFIG_PACKAGE_avahi-nodbus-daemon=m \
+	CONFIG_PACKAGE_automount=m \
+	CONFIG_PACKAGE_ntfs3-mount=m \
+; do
+	grep -q "^$cfg$" .config || {
+		echo "ERROR: $cfg was dropped by Kconfig"; exit 1; }
+done
+grep -q '^# CONFIG_PACKAGE_ksmbd-hotplug is not set$' .config || {
+	echo "ERROR: ksmbd-hotplug is not disabled"; exit 1; }
+
 echo "=== target ==="
 grep -E '^CONFIG_TARGET_(mediatek|mediatek_filogic|MULTI_PROFILE|PER_DEVICE_ROOTFS)' .config || true
 echo "=== device ==="

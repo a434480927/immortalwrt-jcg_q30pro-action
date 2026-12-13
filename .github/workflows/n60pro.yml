@@ -174,7 +174,7 @@ jobs:
 
           ### 已内置功能与依赖
           - **honk（eBPF 代理内核）运行依赖**：内核 BTF（`/sys/kernel/btf/vmlinux`）、`kmod-nfnetlink-queue`、`kmod-nft-queue`、`kmod-sched-bpf`、`kmod-sched-core`、`kmod-veth`、`ip-full`；另带 `tc-bpf` 便于调试
-          - **USB 存储与 SMB 共享**：`kmod-usb3` + `automount`（自动挂载）+ `ksmbd` + `avahi` + `luci-app-ksmbd`
+          - **USB 存储与 SMB 共享**：`kmod-usb3` + `block-mount`（fstab 静态挂载）+ `ksmbd` + `luci-app-ksmbd`；`automount`、`ntfs3-mount`、Avahi 仅以 `=m` 编译为可选包，不进镜像
 
           ### 固件前置条件（必须）
           本固件使用 **OpenWrt U-Boot（ubootmod）布局**，分区为：
@@ -194,7 +194,7 @@ jobs:
           ### 附件说明
           - `*-squashfs-sysupgrade.itb`：正常升级用
           - `*-initramfs-recovery.itb`（如生成）：变砖/救援用，不会写 ubi
-          - 可选 kmod（apk）：只包含本次以 `=m` 单独编出的模块，与本次内核严格匹配；已内置进镜像的模块不再单独提供
+          - 可选 kmod（apk）：只包含本次以 `=m` 单独编出的 kmod，与本次内核严格匹配；`automount`、`ntfs3-mount`、Avahi、diskman 等 userspace `=m` 包不在附件，按需从官方 25.12 源安装；已内置进镜像的模块不再单独提供
           安装方式（把 apk 与 `packages.adb` 放到路由器同一目录）：
           ```sh
           apk add --allow-untrusted --repository ./packages.adb kmod-wireguard
