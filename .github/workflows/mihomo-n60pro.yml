@@ -1,0 +1,236 @@
+name: mihomo for N60 Pro (arm64 / no gVisor)
+
+# 只服务这一台机器：Netcore N60 Pro / MT7986A / 4x Cortex-A53 / aarch64_cortex-a53
+# 与官方发布包的唯一差别：编译时不加 -tags with_gvisor，把 gVisor netstack 整块去掉
+# 运行时 tun.stack 必须保持 mips 或 system；改成 gvisor / mixed 会报
+#   "gVisor is not included in this build, rebuild with -tags with_gvisor"
+
+on:
+  workflow_dispatch:
+    inputs:
+      mihomo_ref:
+        description: 'mihomo 源码分支或 tag'
+        required: true
+        default: Alpha
+        type: string
+      run_upx:
+        description: '额外产出一份 UPX 压缩版（体积更小，启动慢 2-4 秒）'
+        required: false
+        default: false
+        type: boolean
+      upload_release:
+        description: '发布到 Releases（关掉则只留 Actions 产物）'
+        required: false
+        default: true
+        type: boolean
+  push:
+    branches: [ master ]
+    paths:
+      - '.github/workflows/mihomo-n60pro.yml'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: mihomo-n60pro-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  TZ: Asia/Shanghai
+  MIHOMO_REPO: MetaCubeX/mihomo
+  MIHOMO_REF: ${{ github.event.inputs.mihomo_ref || 'Alpha' }}
+  RUN_UPX: ${{ github.event.inputs.run_upx || 'false' }}
+  UPLOAD_RELEASE: ${{ github.event.inputs.upload_release || 'true' }}
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+
+    steps:
+    - name: Checkout mihomo
+      uses: actions/checkout@main
+      with:
+        repository: ${{ env.MIHOMO_REPO }}
+        ref: ${{ env.MIHOMO_REF }}
+        path: mihomo
+        fetch-depth: 1
+
+    - name: Setup Go
+      uses: actions/setup-go@v5
+      with:
+        go-version: stable
+        cache-dependency-path: mihomo/go.sum
+
+    - name: Prepare build metadata
+      run: |
+        set -euo pipefail
+        cd mihomo
+        SHA=$(git rev-parse --short=7 HEAD)
+        echo "MIHOMO_SHA=$SHA" >> $GITHUB_ENV
+        echo "VERSION=${MIHOMO_REF}-nogvisor-${SHA}" >> $GITHUB_ENV
+        echo "FILE_DATE=$(date +%Y%m%d)" >> $GITHUB_ENV
+        echo "BUILD_TIME=$(date -u '+%Y-%m-%dT%H:%M:%SZ')" >> $GITHUB_ENV
+        echo "compiler : $(go version)"
+        echo "source   : ${MIHOMO_REF} @ ${SHA}"
+
+    - name: Build mihomo without gVisor
+      run: |
+        set -euo pipefail
+        mkdir -p out
+        cd mihomo
+        go mod download
+        CGO_ENABLED=0 GOOS=linux GOARCH=arm64 \
+        go build -trimpath -buildvcs=false \
+          -ldflags "-X 'github.com/metacubex/mihomo/constant.Version=${VERSION}' -X 'github.com/metacubex/mihomo/constant.BuildTime=${BUILD_TIME}' -w -s -buildid=" \
+          -o ../out/mihomo .
+        ls -l ../out/mihomo
+
+    - name: Verify artifact
+      run: |
+        set -euo pipefail
+        BIN=out/mihomo
+        file "$BIN"
+        readelf -h "$BIN" | grep -E 'Class|Machine'
+        echo "--- build info ---"
+        go version -m "$BIN" > buildinfo.txt
+        sed -n '1,25p' buildinfo.txt
+        echo "--- gVisor 残留检查（应为 0） ---"
+        G=$(strings "$BIN" | grep -c 'gvisor.dev/gvisor' || true)
+        M=$(strings "$BIN" | grep -c 'metacubex/mipstack' || true)
+        echo "gvisor.dev/gvisor : ${G:-0}"
+        echo "metacubex/mipstack: ${M:-0}"
+        if [ "${G:-0}" -ne 0 ]; then
+          echo "::error::二进制里仍有 gVisor 代码，检查构建标签是否被 go.mod / GOFLAGS 覆盖"
+          exit 1
+        fi
+        SIZE=$(stat -c %s "$BIN")
+        MIB=$((SIZE / 1024 / 1024))
+        {
+          echo "### mihomo 构建结果"
+          echo ""
+          echo "| 项目 | 值 |"
+          echo "| --- | --- |"
+          echo "| 源码 | ${MIHOMO_REF} @ ${MIHOMO_SHA} |"
+          echo "| 目标 | linux / arm64 |"
+          echo "| 文件大小 | ${MIB} MiB (${SIZE} bytes) |"
+          echo "| gVisor 符号 | ${G:-0} |"
+          echo "| mipstack 符号 | ${M:-0} |"
+        } >> $GITHUB_STEP_SUMMARY
+
+    - name: UPX pack (optional)
+      if: env.RUN_UPX == 'true'
+      run: |
+        set -euo pipefail
+        sudo apt-get -qq update
+        sudo apt-get -qq install -y upx-ucl
+        cp out/mihomo out/mihomo-upx
+        upx --best -q out/mihomo-upx
+        ls -l out/mihomo out/mihomo-upx
+
+    - name: Package
+      run: |
+        set -euo pipefail
+        PKG=mihomo-nogvisor-arm64-${FILE_DATE}-${MIHOMO_SHA}
+        mkdir -p dist/$PKG
+        cp out/mihomo dist/$PKG/mihomo
+        if [ -f out/mihomo-upx ]; then cp out/mihomo-upx dist/$PKG/mihomo-upx; fi
+        cat > dist/$PKG/install-nogvisor.sh <<'SCRIPT'
+        #!/bin/sh
+        # N60 Pro 专用：替换 /usr/libexec/mihomo（无 gVisor 版本）
+        set -e
+        SRC="$(cd "$(dirname "$0")" && pwd)"
+        BIN=/usr/libexec/mihomo
+        [ -f "$SRC/mihomo" ] || { echo "同目录下找不到 mihomo"; exit 1; }
+        BAK="/root/mihomo.bak.$(date +%Y%m%d-%H%M%S)"
+        echo "备份原内核 -> $BAK"
+        cp -f "$BIN" "$BAK"
+        echo "停止 Nikki"
+        /etc/init.d/nikki stop || true
+        sleep 2
+        cp -f "$SRC/mihomo" "$BIN"
+        chmod 755 "$BIN"
+        echo "启动 Nikki"
+        /etc/init.d/nikki start
+        sleep 10
+        if pgrep -f "$BIN" >/dev/null 2>&1; then
+          P=$(pgrep -f "$BIN" | head -1)
+          RSS=$(awk '/VmRSS/{print $2" "$3}' /proc/$P/status 2>/dev/null)
+          echo "OK: mihomo 已运行, PID=$P, RSS=$RSS"
+          echo "回滚: cp -f $BAK $BIN && /etc/init.d/nikki restart"
+        else
+          echo "启动失败, 自动回滚"
+          cp -f "$BAK" "$BIN"
+          /etc/init.d/nikki start
+          exit 1
+        fi
+        SCRIPT
+        chmod +x dist/$PKG/install-nogvisor.sh
+        ( cd dist/$PKG && sha256sum mihomo* > sha256sums && cat sha256sums )
+        tar -C dist -czf dist/$PKG.tar.gz $PKG
+        echo "PKG=dist/$PKG" >> $GITHUB_ENV
+        ls -lh dist
+
+    - name: Upload artifact
+      uses: actions/upload-artifact@main
+      with:
+        name: mihomo-nogvisor-${{ env.FILE_DATE }}
+        path: dist/*.tar.gz
+        if-no-files-found: error
+
+    - name: Publish release
+      uses: softprops/action-gh-release@v2
+      if: env.UPLOAD_RELEASE == 'true' && !cancelled()
+      with:
+        tag_name: mihomo-nogvisor-${{ env.FILE_DATE }}-${{ github.run_number }}
+        name: mihomo ${{ env.VERSION }}
+        body: |
+          ## mihomo 内核（N60 Pro 专用，不含 gVisor）
+
+          - 源码：`${{ env.MIHOMO_REPO }}` @ `${{ env.MIHOMO_REF }}` (`${{ env.MIHOMO_SHA }}`)
+          - 编译时间：${{ env.BUILD_TIME }}
+          - 目标：`linux / arm64`（MT7986A，4x Cortex-A53，OpenWrt 25.12 aarch64_cortex-a53）
+          - 构建标签：**不含 `with_gvisor`**，其余参数与官方一致（`-trimpath -w -s -buildid=`）
+          - 二进制版本号：`${{ env.VERSION }}`
+
+          ### 与官方包的区别
+          官方 `mihomo-alpha-*.apk` 用 `-tags with_gvisor` 编译，gVisor 用户态协议栈整块塞在二进制里。
+          本机 `tun.stack` 用的是 `mips`（mihomo 自研栈，走 `metacubex/mipstack`），本来就完全不经过 gVisor，
+          所以这部分代码属于纯死重。去掉后：
+
+          | 协议栈 | 本版本是否可用 |
+          | --- | --- |
+          | `mips`（当前配置） | 可用 |
+          | `system` | 可用 |
+          | `gvisor` | 不可用 |
+          | `mixed`（UDP 走 gvisor） | 不可用 |
+
+          只要配置里不把 `tun.stack` 改成 `gvisor` / `mixed`，行为与官方内核完全一致。
+
+          ### 安装（路由器上执行）
+          ```sh
+          # 1. 传到路由器
+          scp mihomo-nogvisor-arm64-*.tar.gz root@192.168.6.1:/tmp/
+          # 2. 解包并执行
+          cd /tmp && tar -xzf mihomo-nogvisor-arm64-*.tar.gz \
+            && cd mihomo-nogvisor-arm64-* \
+            && sh install-nogvisor.sh
+          ```
+
+          脚本会先把旧内核备份到 `/root/mihomo.bak.<时间戳>`，再停 Nikki、替换、启动、校验进程；启动失败会自动回滚。
+
+          ### 回滚
+          ```sh
+          cp -f /root/mihomo.bak.<时间戳> /usr/libexec/mihomo && /etc/init.d/nikki restart
+          ```
+          或直接重装官方包：`apk add --allow-untrusted --force-overwrite mihomo-alpha`
+
+          ### 说明
+          - 体积变小的收益在 overlay 上体现（UBIFS 会压缩），**不会降低 RSS**：RSS 由 Go 堆和规则集决定
+          - 若产物带 `mihomo-upx`，那是 UPX 压缩版，启动多花 2-4 秒，且会抬高启动瞬间的内存峰值；不放心就别用
+          - 校验：`sha256sum -c sha256sums`
+        files: |
+          dist/*.tar.gz
+        fail_on_unmatched_files: true
+      env:
+        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
